@@ -1,0 +1,397 @@
+import { GoogleGenAI, Type } from "@google/genai";
+import {
+  isCloudinaryConfigured,
+  uploadBufferToCloudinary,
+} from "@/lib/cloudinary";
+import type { PostFormat } from "@/models/ScheduledPost";
+import type { SocialPlatform } from "@/models/SocialAccount";
+
+export interface GeneratedPostItem {
+  summary?: string;
+  captions: {
+    instagram: string;
+    facebook: string;
+    linkedin: string;
+  };
+  imagePrompt: string;
+  reelScript?: {
+    hook: string;
+    body: string;
+    cta: string;
+  };
+}
+
+export async function generateCloudflareImageBuffer(
+  imagePrompt: string
+): Promise<Buffer | null> {
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+
+  if (
+    !accountId ||
+    !apiToken ||
+    accountId === "your_cloudflare_account_id" ||
+    apiToken === "your_cloudflare_workers_ai_token"
+  ) {
+    return null;
+  }
+
+  const cfModels = [
+    "@cf/black-forest-labs/flux-1-schnell",
+    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+  ];
+
+  for (const model of cfModels) {
+    try {
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            prompt: `Clean, modern, high-contrast social media post graphic, no watermarks. ${imagePrompt}`,
+            ...(model.includes("flux") ? { steps: 4 } : {}),
+          }),
+        }
+      );
+
+      if (!res.ok) continue;
+
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const json = await res.json();
+        const b64 = json?.result?.image;
+        if (typeof b64 === "string" && b64.length > 0) {
+          return Buffer.from(b64, "base64");
+        }
+      } else {
+        const arrayBuf = await res.arrayBuffer();
+        if (arrayBuf.byteLength > 0) {
+          return Buffer.from(arrayBuf);
+        }
+      }
+    } catch {
+      // Try next Cloudflare model
+    }
+  }
+
+  return null;
+}
+
+export async function generatePostImageBuffer(
+  ai: GoogleGenAI,
+  imagePrompt: string
+): Promise<Buffer | null> {
+  const cfBuffer = await generateCloudflareImageBuffer(imagePrompt);
+  if (cfBuffer) return cfBuffer;
+
+  const imageModels = ["nano-banana-2", "gemini-2.5-flash-image"];
+  for (const model of imageModels) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents: `Create a clean, modern, high-contrast 1:1 social media graphic with no watermarks. Visual direction: ${imagePrompt}`,
+      });
+      const parts = res.candidates?.[0]?.content?.parts || [];
+      for (const part of parts) {
+        if (part.inlineData?.data) {
+          return Buffer.from(part.inlineData.data, "base64");
+        }
+      }
+    } catch {
+      // Try next image model
+    }
+  }
+
+  try {
+    const imgRes = await ai.models.generateImages({
+      model: "imagen-3.0-generate-002",
+      prompt: imagePrompt,
+      config: { numberOfImages: 1, aspectRatio: "1:1" },
+    });
+    const b64 = imgRes.generatedImages?.[0]?.image?.imageBytes;
+    if (b64) return Buffer.from(b64, "base64");
+  } catch {
+    // Graceful fallback
+  }
+
+  return null;
+}
+
+const TRENDY_HASHTAGS_2026 = [
+  "#AIAutomation",
+  "#BusinessGrowth",
+  "#DigitalMarketing",
+  "#TechTrends2026",
+  "#Productivity",
+  "#GrowthStrategy",
+  "#Innovation",
+];
+
+function extractTopicHashtag(topic: string): string | null {
+  const words = topic
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3)
+    .slice(0, 2);
+  if (words.length === 0) return null;
+  const camel = words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join("");
+  return `#${camel}`;
+}
+
+export function ensureFiveHashtags(caption: string, topic: string): string {
+  const trimmed = (caption || "").trim();
+  const existing = trimmed.match(/#[\w\u0600-\u06FF]+/g) || [];
+  const hashtags: string[] = [];
+  const existingLower = new Set<string>();
+  for (const tag of existing) {
+    if (existingLower.has(tag.toLowerCase())) continue;
+    existingLower.add(tag.toLowerCase());
+    hashtags.push(tag);
+    if (hashtags.length === 5) break;
+  }
+
+  const candidates: string[] = [];
+  const topicTag = extractTopicHashtag(topic);
+  if (topicTag) candidates.push(topicTag);
+  candidates.push(...TRENDY_HASHTAGS_2026);
+
+  for (const tag of candidates) {
+    if (hashtags.length >= 5) break;
+    if (!existingLower.has(tag.toLowerCase())) {
+      existingLower.add(tag.toLowerCase());
+      hashtags.push(tag);
+    }
+  }
+
+  const captionWithoutHashtags = trimmed
+    .replace(/#[\w\u0600-\u06FF]+/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+
+  return `${captionWithoutHashtags}${captionWithoutHashtags ? "\n\n" : ""}${hashtags.join(" ")}`;
+}
+
+export async function generateAIPosts(params: {
+  topic: string;
+  brandTone: string;
+  count: number;
+  format: PostFormat;
+  platforms: SocialPlatform[];
+}): Promise<{ ai: GoogleGenAI; items: GeneratedPostItem[] }> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === "your_google_ai_studio_key") {
+    throw new Error(
+      "GEMINI_API_KEY is not configured in environment variables."
+    );
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+  const { topic, brandTone, count, format, platforms } = params;
+
+  const prompt = `You are an elite social media strategist for PostPulse AI.
+Generate ${count} unique, non-repetitive social media posts for this campaign:
+- Topic / Offer Brief: ${topic}
+- Brand Tone: ${brandTone}
+- Format: ${format}
+- Target Platforms: ${platforms.join(", ")}
+
+For EACH of the ${count} posts, provide:
+1. "summary": A crisp 1-line summary (max 18 words) explaining what this post is about.
+2. "captions.instagram": Punchy hook, clean line breaks, clear CTA, and ALWAYS include exactly 5 trendy, high-engagement, topic-relevant hashtags at the end (tailored to the topic and 2026 trends).
+3. "captions.facebook": Conversational, community-friendly copy with clear value, a link/WhatsApp CTA, and ALWAYS include exactly 5 trendy, high-engagement, topic-relevant hashtags at the end.
+4. "captions.linkedin": Authority-driven opening line, structured insights or bullet points, professional B2B tone, and ALWAYS include exactly 5 trendy, high-engagement, topic-relevant hashtags at the end.
+5. "imagePrompt": Detailed visual art direction prompt for a high-converting 1:1 social graphic.
+${
+  format === "REEL"
+    ? `6. "reelScript": { "hook": "3-second scroll-stopping hook", "body": "15-second spoken script", "cta": "on-screen caption cues & closing CTA" }`
+    : ""
+}
+
+Return a JSON array of exactly ${count} objects.`;
+
+  const itemProperties: Record<string, unknown> = {
+    summary: { type: Type.STRING },
+    captions: {
+      type: Type.OBJECT,
+      properties: {
+        instagram: { type: Type.STRING },
+        facebook: { type: Type.STRING },
+        linkedin: { type: Type.STRING },
+      },
+      required: ["instagram", "facebook", "linkedin"],
+    },
+    imagePrompt: { type: Type.STRING },
+  };
+
+  const requiredFields = ["captions", "imagePrompt"];
+
+  if (format === "REEL") {
+    itemProperties.reelScript = {
+      type: Type.OBJECT,
+      properties: {
+        hook: { type: Type.STRING },
+        body: { type: Type.STRING },
+        cta: { type: Type.STRING },
+      },
+      required: ["hook", "body", "cta"],
+    };
+    requiredFields.push("reelScript");
+  }
+
+  let rawText = "";
+  const textModels = [
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+  ];
+
+  for (const model of textModels) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const aiRes = await ai.models.generateContent({
+          model,
+          contents: prompt,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: itemProperties,
+                required: requiredFields,
+              },
+            },
+          },
+        });
+        rawText = aiRes.text || "";
+        if (rawText) break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt === 0 && (msg.includes("503") || msg.includes("429"))) {
+          await new Promise((r) => setTimeout(r, 1200));
+          continue;
+        }
+        break;
+      }
+    }
+    if (rawText) break;
+  }
+
+  // Fallback 1: Cloudflare Workers AI Llama 3.1 when Gemini is 503/overloaded
+  if (!rawText) {
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+    const apiToken = process.env.CLOUDFLARE_API_TOKEN;
+    if (
+      accountId &&
+      apiToken &&
+      accountId !== "your_cloudflare_account_id" &&
+      apiToken !== "your_cloudflare_workers_ai_token"
+    ) {
+      try {
+        const cfRes = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/@cf/meta/llama-3.1-8b-instruct`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${apiToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              messages: [
+                {
+                  role: "system",
+                  content:
+                    "You are a JSON-only API. Return ONLY a valid JSON array with no markdown fences or commentary.",
+                },
+                { role: "user", content: prompt },
+              ],
+            }),
+          }
+        );
+        if (cfRes.ok) {
+          const cfJson = await cfRes.json();
+          const cfText: string = cfJson?.result?.response || "";
+          const startIdx = cfText.indexOf("[");
+          const endIdx = cfText.lastIndexOf("]");
+          if (startIdx !== -1 && endIdx > startIdx) {
+            rawText = cfText.slice(startIdx, endIdx + 1);
+          }
+        }
+      } catch {
+        // Proceed to graceful fallback
+      }
+    }
+  }
+
+  const parsedItems = (
+    rawText
+      ? (JSON.parse(rawText) as GeneratedPostItem[])
+      : [
+          {
+            summary: `${topic} (${brandTone})`,
+            captions: {
+              instagram: `${topic}\n\nReady to take the next step? Drop a comment or DM us today.`,
+              facebook: `${topic}\n\nLearn more or message our team directly to get started today!`,
+              linkedin: `${topic}\n\nKey takeaway (${brandTone}):\n• Built for measurable impact\n• Streamlined execution\n\nLet's connect to discuss how this fits your roadmap.`,
+            },
+            imagePrompt: `Modern high-contrast social media graphic representing: ${topic}.`,
+          },
+        ]
+  ).map((item) => ({
+    ...item,
+    captions: {
+      instagram: ensureFiveHashtags(item.captions?.instagram || topic, topic),
+      facebook: ensureFiveHashtags(item.captions?.facebook || topic, topic),
+      linkedin: ensureFiveHashtags(item.captions?.linkedin || topic, topic),
+    },
+  }));
+
+  return { ai, items: parsedItems };
+}
+
+export async function generateAndUploadImage(
+  ai: GoogleGenAI | null,
+  imagePrompt: string,
+  userId: string
+): Promise<{ mediaUrl: string; mediaType: "image" | "none" }> {
+  if (!isCloudinaryConfigured() || !imagePrompt) {
+    return { mediaUrl: "", mediaType: "none" };
+  }
+
+  const client =
+    ai ||
+    (process.env.GEMINI_API_KEY
+      ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
+      : null);
+
+  let imgBuf: Buffer | null = null;
+  if (client) {
+    imgBuf = await generatePostImageBuffer(client, imagePrompt);
+  } else {
+    imgBuf = await generateCloudflareImageBuffer(imagePrompt);
+  }
+
+  if (!imgBuf) {
+    return { mediaUrl: "", mediaType: "none" };
+  }
+
+  try {
+    const uploaded = await uploadBufferToCloudinary(imgBuf, {
+      folder: `postpulse-ai/${userId}`,
+      resourceType: "image",
+    });
+    return { mediaUrl: uploaded.secureUrl, mediaType: "image" };
+  } catch (err) {
+    console.warn("Cloudinary image upload skipped:", err);
+    return { mediaUrl: "", mediaType: "none" };
+  }
+}

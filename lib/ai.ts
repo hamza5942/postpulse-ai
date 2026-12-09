@@ -242,13 +242,20 @@ export function ensureFiveHashtags(caption: string, topic: string): string {
   return `${captionWithoutHashtags}${captionWithoutHashtags ? "\n\n" : ""}${hashtags.join(" ")}`;
 }
 
-function parseGeneratedPostItems(text: string): GeneratedPostItem[] | null {
-  const start = text.indexOf("[");
-  const end = text.lastIndexOf("]");
-  if (start === -1 || end <= start) return null;
+function parseAIJsonArray(raw: string): GeneratedPostItem[] | null {
+  const cleaned = raw.replace(/```(?:json)?/gi, "").trim();
+  const start = cleaned.indexOf("[");
+  const end = cleaned.lastIndexOf("]");
+  if (start === -1 || end <= start) {
+    console.error("AI response did not contain a JSON array.");
+    return null;
+  }
 
   try {
-    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    const json = cleaned
+      .slice(start, end + 1)
+      .replace(/,\s*([}\]])/g, "$1");
+    const parsed: unknown = JSON.parse(json);
     if (
       !Array.isArray(parsed) ||
       !parsed.every(
@@ -256,10 +263,12 @@ function parseGeneratedPostItems(text: string): GeneratedPostItem[] | null {
           typeof item === "object" && item !== null && !Array.isArray(item)
       )
     ) {
+      console.error("AI response JSON was not an array of post objects.");
       return null;
     }
     return parsed as GeneratedPostItem[];
-  } catch {
+  } catch (error) {
+    console.error("Failed to parse AI JSON array:", error);
     return null;
   }
 }
@@ -273,9 +282,11 @@ export async function generateAIPosts(params: {
 }): Promise<{ ai: GoogleGenAI; items: GeneratedPostItem[] }> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === "your_google_ai_studio_key") {
-    throw new Error(
+    const error = new Error(
       "GEMINI_API_KEY is not configured in environment variables."
     );
+    console.error("Gemini generation failed:", error.message);
+    throw error;
   }
 
   const ai = new GoogleGenAI({ apiKey });
@@ -341,6 +352,8 @@ Return a JSON array of exactly ${count} objects.`;
           model,
           contents: prompt,
           config: {
+            maxOutputTokens: 8192,
+            temperature: 0.7,
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.ARRAY,
@@ -352,12 +365,13 @@ Return a JSON array of exactly ${count} objects.`;
             },
           },
         });
-        parsedItems = parseGeneratedPostItems(aiRes.text || "");
+        parsedItems = parseAIJsonArray(aiRes.text || "");
         if (parsedItems) break;
         if (attempt === 0) continue;
         break;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
+        console.error(`Gemini model ${model} failed:`, msg);
         if (attempt === 0 && (msg.includes("503") || msg.includes("429"))) {
           await new Promise((r) => setTimeout(r, 1200));
           continue;
@@ -396,15 +410,25 @@ Return a JSON array of exactly ${count} objects.`;
                 },
                 { role: "user", content: prompt },
               ],
+              max_tokens: 4096,
             }),
           }
         );
         if (cfRes.ok) {
           const cfJson = await cfRes.json();
           const cfText: string = cfJson?.result?.response || "";
-          parsedItems = parseGeneratedPostItems(cfText);
+          parsedItems = parseAIJsonArray(cfText);
+        } else {
+          const errorBody = await cfRes.text();
+          console.error(
+            "Cloudflare Llama fallback failed:",
+            `HTTP ${cfRes.status} ${cfRes.statusText}`,
+            errorBody
+          );
         }
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error("Cloudflare Llama fallback failed:", msg);
         // Proceed to graceful fallback
       }
     }

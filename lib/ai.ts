@@ -242,6 +242,28 @@ export function ensureFiveHashtags(caption: string, topic: string): string {
   return `${captionWithoutHashtags}${captionWithoutHashtags ? "\n\n" : ""}${hashtags.join(" ")}`;
 }
 
+function parseGeneratedPostItems(text: string): GeneratedPostItem[] | null {
+  const start = text.indexOf("[");
+  const end = text.lastIndexOf("]");
+  if (start === -1 || end <= start) return null;
+
+  try {
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    if (
+      !Array.isArray(parsed) ||
+      !parsed.every(
+        (item) =>
+          typeof item === "object" && item !== null && !Array.isArray(item)
+      )
+    ) {
+      return null;
+    }
+    return parsed as GeneratedPostItem[];
+  } catch {
+    return null;
+  }
+}
+
 export async function generateAIPosts(params: {
   topic: string;
   brandTone: string;
@@ -309,7 +331,7 @@ Return a JSON array of exactly ${count} objects.`;
     requiredFields.push("reelScript");
   }
 
-  let rawText = "";
+  let parsedItems: GeneratedPostItem[] | null = null;
   const textModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
   for (const model of textModels) {
@@ -330,8 +352,10 @@ Return a JSON array of exactly ${count} objects.`;
             },
           },
         });
-        rawText = aiRes.text || "";
-        if (rawText) break;
+        parsedItems = parseGeneratedPostItems(aiRes.text || "");
+        if (parsedItems) break;
+        if (attempt === 0) continue;
+        break;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (attempt === 0 && (msg.includes("503") || msg.includes("429"))) {
@@ -341,11 +365,11 @@ Return a JSON array of exactly ${count} objects.`;
         break;
       }
     }
-    if (rawText) break;
+    if (parsedItems) break;
   }
 
-  // Fallback 1: Cloudflare Workers AI Llama 3.1 when Gemini is 503/overloaded
-  if (!rawText) {
+  // Fallback to Cloudflare when Gemini is unavailable or returns invalid JSON.
+  if (!parsedItems) {
     const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
     const apiToken = process.env.CLOUDFLARE_API_TOKEN;
     if (
@@ -378,11 +402,7 @@ Return a JSON array of exactly ${count} objects.`;
         if (cfRes.ok) {
           const cfJson = await cfRes.json();
           const cfText: string = cfJson?.result?.response || "";
-          const startIdx = cfText.indexOf("[");
-          const endIdx = cfText.lastIndexOf("]");
-          if (startIdx !== -1 && endIdx > startIdx) {
-            rawText = cfText.slice(startIdx, endIdx + 1);
-          }
+          parsedItems = parseGeneratedPostItems(cfText);
         }
       } catch {
         // Proceed to graceful fallback
@@ -390,21 +410,11 @@ Return a JSON array of exactly ${count} objects.`;
     }
   }
 
-  const parsedItems = (
-    rawText
-      ? (JSON.parse(rawText) as GeneratedPostItem[])
-      : [
-          {
-            summary: `${topic} (${brandTone})`,
-            captions: {
-              instagram: `${topic}\n\nReady to take the next step? Drop a comment or DM us today.`,
-              facebook: `${topic}\n\nLearn more or message our team directly to get started today!`,
-              linkedin: `${topic}\n\nKey takeaway (${brandTone}):\n• Built for measurable impact\n• Streamlined execution\n\nLet's connect to discuss how this fits your roadmap.`,
-            },
-            imagePrompt: `Modern high-contrast social media graphic representing: ${topic}.`,
-          },
-        ]
-  ).map((item) => ({
+  if (!parsedItems) {
+    throw new Error("AI models did not return valid JSON for generated posts.");
+  }
+
+  const items = parsedItems.map((item) => ({
     ...item,
     captions: {
       instagram: ensureFiveHashtags(item.captions?.instagram || topic, topic),
@@ -413,7 +423,7 @@ Return a JSON array of exactly ${count} objects.`;
     },
   }));
 
-  return { ai, items: parsedItems };
+  return { ai, items };
 }
 
 export async function generateAndUploadImage(

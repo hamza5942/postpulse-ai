@@ -16,6 +16,7 @@ import {
   ListTree,
   Loader2,
   LogOut,
+  Palette,
   Rocket,
   Sparkles,
   Unplug,
@@ -38,6 +39,7 @@ import PostCard, {
   type SocialPlatform,
 } from "./PostCard";
 import BatchPreviewModal from "./BatchPreviewModal";
+import BrandKitSettings from "./BrandKitSettings";
 
 interface UserInfo {
   id: string;
@@ -108,6 +110,7 @@ export default function StudioDashboard() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewPosts, setPreviewPosts] = useState<PostDTO[]>([]);
   const [previewTopic, setPreviewTopic] = useState("");
+  const [brandKitOpen, setBrandKitOpen] = useState(false);
 
   // Queue View State
   const [filterStatus, setFilterStatus] = useState<
@@ -469,6 +472,15 @@ export default function StudioDashboard() {
                 {user.email}
               </span>
             )}
+
+            <button
+              type="button"
+              onClick={() => setBrandKitOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-cyan-300/25 bg-cyan-400/10 px-3 py-1.5 text-xs font-medium text-cyan-100 transition hover:border-cyan-300/45 hover:bg-cyan-400/20"
+            >
+              <Palette className="h-3.5 w-3.5" />
+              Brand Kit
+            </button>
 
             <button
               type="button"
@@ -982,6 +994,12 @@ export default function StudioDashboard() {
           });
           setTopic("");
         }}
+        onNotify={notify}
+      />
+
+      <BrandKitSettings
+        open={brandKitOpen}
+        onClose={() => setBrandKitOpen(false)}
         onNotify={notify}
       />
 

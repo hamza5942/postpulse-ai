@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { generateAIPosts, generateAndUploadImage } from "@/lib/ai";
 import { getAuthUser } from "@/lib/auth";
 import { connectDB } from "@/lib/db";
+import type { BrandKitFields } from "@/models/BrandKit";
 import { publishScheduledPost } from "@/lib/publishers";
 import ScheduledPost, {
   type MediaType,
@@ -85,9 +86,11 @@ export async function POST(req: NextRequest) {
       captions.instagram || captions.facebook || captions.linkedin
     );
     let aiClient = null;
+    let brandKit: BrandKitFields | undefined;
 
     if (generateWithAI && !hasPreFilledCaptions) {
       const generated = await generateAIPosts({
+        userId: user.userId,
         topic: topic || "Social media update",
         brandTone,
         count: 1,
@@ -95,6 +98,7 @@ export async function POST(req: NextRequest) {
         platforms,
       });
       aiClient = generated.ai;
+      brandKit = generated.brandKit;
       const first = generated.items[0];
       if (first) {
         captions = {
@@ -127,7 +131,8 @@ export async function POST(req: NextRequest) {
       const uploaded = await generateAndUploadImage(
         aiClient,
         imagePrompt,
-        user.userId
+        user.userId,
+        brandKit
       );
       mediaUrl = uploaded.mediaUrl;
       mediaType = uploaded.mediaType;

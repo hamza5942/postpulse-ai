@@ -49,7 +49,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { ai, items } = await generateAIPosts({
+    const { ai, items, brandKit } = await generateAIPosts({
+      userId: user.userId,
       topic,
       brandTone,
       count,
@@ -74,7 +75,8 @@ export async function POST(req: NextRequest) {
         const uploaded = await generateAndUploadImage(
           ai,
           item.imagePrompt,
-          user.userId
+          user.userId,
+          brandKit
         );
         mediaUrl = uploaded.mediaUrl;
         mediaType = uploaded.mediaType;

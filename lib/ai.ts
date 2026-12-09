@@ -30,21 +30,25 @@ export async function generateCloudflareImageBuffer(
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   const apiToken = process.env.CLOUDFLARE_API_TOKEN;
 
-  if (
-    !accountId ||
-    !apiToken ||
-    accountId === "your_cloudflare_account_id" ||
-    apiToken === "your_cloudflare_workers_ai_token"
-  ) {
+  if (!accountId || !apiToken) {
+    console.error("Missing CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN");
     return null;
   }
 
-  const prompt = `Ultra-realistic, studio-lit, sharp focus, 8k commercial photography aesthetic, clean composition, no text, no watermarks. ${imagePrompt}`;
+  if (
+    accountId === "your_cloudflare_account_id" ||
+    apiToken === "your_cloudflare_workers_ai_token"
+  ) {
+    console.error("Cloudflare Workers AI credentials are still placeholders.");
+    return null;
+  }
+
+  const enhancedPrompt = `Ultra-realistic, studio-lit, sharp focus, modern commercial agency graphic, clean composition, no watermarks. ${imagePrompt}`;
   const fluxModels = [
-    { model: "@cf/black-forest-labs/flux-2-dev", steps: "25", guidance: "4.5" },
+    { model: "@cf/black-forest-labs/flux-2-dev", steps: "20", guidance: "4.5" },
     {
       model: "@cf/black-forest-labs/flux-2-klein-9b",
-      steps: "12",
+      steps: "10",
       guidance: "4.0",
     },
   ];
@@ -52,7 +56,7 @@ export async function generateCloudflareImageBuffer(
   for (const { model, steps, guidance } of fluxModels) {
     try {
       const formData = new FormData();
-      formData.append("prompt", prompt);
+      formData.append("prompt", enhancedPrompt);
       formData.append("width", "1024");
       formData.append("height", "1024");
       formData.append("steps", steps);
@@ -70,6 +74,10 @@ export async function generateCloudflareImageBuffer(
       );
 
       if (!res.ok) {
+        console.error(
+          `Cloudflare ${model} failed (${res.status}):`,
+          await res.text()
+        );
         continue;
       }
 
@@ -86,8 +94,11 @@ export async function generateCloudflareImageBuffer(
           return Buffer.from(arrayBuf);
         }
       }
-    } catch {
-      // Try the next Cloudflare model.
+    } catch (error) {
+      console.error(
+        `Cloudflare ${model} request failed:`,
+        error instanceof Error ? error.message : String(error)
+      );
     }
   }
 
@@ -95,7 +106,7 @@ export async function generateCloudflareImageBuffer(
     {
       model: "@cf/leonardo/lucid-origin",
       payload: {
-        prompt,
+        prompt: enhancedPrompt,
         width: 1024,
         height: 1024,
         num_steps: 24,
@@ -103,8 +114,8 @@ export async function generateCloudflareImageBuffer(
       },
     },
     {
-      model: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
-      payload: { prompt, width: 1024, height: 1024, num_steps: 20 },
+      model: "@cf/black-forest-labs/flux-1-schnell",
+      payload: { prompt: enhancedPrompt, steps: 6 },
     },
   ];
 
@@ -123,6 +134,10 @@ export async function generateCloudflareImageBuffer(
       );
 
       if (!res.ok) {
+        console.error(
+          `Cloudflare ${model} failed (${res.status}):`,
+          await res.text()
+        );
         continue;
       }
 
@@ -139,8 +154,11 @@ export async function generateCloudflareImageBuffer(
           return Buffer.from(arrayBuf);
         }
       }
-    } catch {
-      // Try the next Cloudflare model.
+    } catch (error) {
+      console.error(
+        `Cloudflare ${model} request failed:`,
+        error instanceof Error ? error.message : String(error)
+      );
     }
   }
 
@@ -154,7 +172,10 @@ export async function generatePostImageBuffer(
   const cfBuffer = await generateCloudflareImageBuffer(imagePrompt);
   if (cfBuffer) return cfBuffer;
 
-  const imageModels = ["gemini-2.5-flash-image"];
+  const imageModels = [
+    "gemini-3.1-flash-lite-image",
+    "gemini-2.5-flash-image",
+  ];
   for (const model of imageModels) {
     try {
       const res = await ai.models.generateContent({
@@ -167,21 +188,13 @@ export async function generatePostImageBuffer(
           return Buffer.from(part.inlineData.data, "base64");
         }
       }
-    } catch {
-      // Try next image model
+      console.error(`Gemini image model ${model} returned no image data.`);
+    } catch (error) {
+      console.error(
+        `Gemini image model ${model} failed:`,
+        error instanceof Error ? error.message : String(error)
+      );
     }
-  }
-
-  try {
-    const imgRes = await ai.models.generateImages({
-      model: "imagen-3.0-generate-002",
-      prompt: imagePrompt,
-      config: { numberOfImages: 1, aspectRatio: "1:1" },
-    });
-    const b64 = imgRes.generatedImages?.[0]?.image?.imageBytes;
-    if (b64) return Buffer.from(b64, "base64");
-  } catch {
-    // Graceful fallback
   }
 
   return null;
@@ -536,7 +549,12 @@ export async function generateAndUploadImage(
     "logoUrl" | "logoPosition" | "logoScale"
   > | undefined = undefined
 ): Promise<{ mediaUrl: string; mediaType: "image" | "none" }> {
-  if (!isCloudinaryConfigured() || !imagePrompt) {
+  if (!isCloudinaryConfigured()) {
+    console.warn("Cloudinary env vars missing — skipping image upload");
+    return { mediaUrl: "", mediaType: "none" };
+  }
+
+  if (!imagePrompt) {
     return { mediaUrl: "", mediaType: "none" };
   }
 

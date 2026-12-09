@@ -242,8 +242,32 @@ export function ensureFiveHashtags(caption: string, topic: string): string {
   return `${captionWithoutHashtags}${captionWithoutHashtags ? "\n\n" : ""}${hashtags.join(" ")}`;
 }
 
-function parseAIJsonArray(raw: string): GeneratedPostItem[] | null {
-  const cleaned = raw.replace(/```(?:json)?/gi, "").trim();
+function parseAIJsonArray(raw: unknown): GeneratedPostItem[] | null {
+  if (Array.isArray(raw)) {
+    return raw as GeneratedPostItem[];
+  }
+
+  let text: string;
+  if (typeof raw === "object" && raw !== null) {
+    const response = raw as Record<string, unknown>;
+    if (Array.isArray(response.posts)) {
+      return response.posts as GeneratedPostItem[];
+    }
+    if (Array.isArray(response.items)) {
+      return response.items as GeneratedPostItem[];
+    }
+    const serialized = JSON.stringify(raw);
+    if (typeof serialized !== "string") return null;
+    text = serialized;
+  } else if (typeof raw === "string") {
+    text = raw;
+  } else {
+    console.error("AI response was not a string, array, or object.");
+    return null;
+  }
+
+  if (typeof text !== "string") return null;
+  const cleaned = text.replace(/```(?:json)?/gi, "").trim();
   const start = cleaned.indexOf("[");
   const end = cleaned.lastIndexOf("]");
   if (start === -1 || end <= start) {
@@ -343,7 +367,11 @@ Return a JSON array of exactly ${count} objects.`;
   }
 
   let parsedItems: GeneratedPostItem[] | null = null;
-  const textModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+  const textModels = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+  ];
 
   for (const model of textModels) {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -365,7 +393,7 @@ Return a JSON array of exactly ${count} objects.`;
             },
           },
         });
-        parsedItems = parseAIJsonArray(aiRes.text || "");
+        parsedItems = parseAIJsonArray(aiRes.text);
         if (parsedItems) break;
         if (attempt === 0) continue;
         break;
@@ -416,8 +444,8 @@ Return a JSON array of exactly ${count} objects.`;
         );
         if (cfRes.ok) {
           const cfJson = await cfRes.json();
-          const cfText: string = cfJson?.result?.response || "";
-          parsedItems = parseAIJsonArray(cfText);
+          const cfResponse: unknown = cfJson?.result?.response;
+          parsedItems = parseAIJsonArray(cfResponse);
         } else {
           const errorBody = await cfRes.text();
           console.error(

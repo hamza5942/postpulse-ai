@@ -85,7 +85,6 @@ export async function POST(req: NextRequest) {
     const hasPreFilledCaptions = Boolean(
       captions.instagram || captions.facebook || captions.linkedin
     );
-    let aiClient = null;
     let brandKit: BrandKitFields | undefined;
 
     if (generateWithAI && !hasPreFilledCaptions) {
@@ -97,7 +96,6 @@ export async function POST(req: NextRequest) {
         format,
         platforms,
       });
-      aiClient = generated.ai;
       brandKit = generated.brandKit;
       const first = generated.items[0];
       if (first) {
@@ -127,9 +125,8 @@ export async function POST(req: NextRequest) {
       };
     }
 
-    if (generateWithAI && format === "IMAGE" && !mediaUrl && imagePrompt) {
+    if (generateWithAI && format === "IMAGE" && !mediaUrl) {
       const uploaded = await generateAndUploadImage(
-        aiClient,
         imagePrompt,
         user.userId,
         brandKit

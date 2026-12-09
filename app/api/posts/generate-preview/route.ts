@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { ai, items, brandKit } = await generateAIPosts({
+    const { items, brandKit } = await generateAIPosts({
       userId: user.userId,
       topic,
       brandTone,
@@ -49,9 +49,11 @@ export async function POST(req: NextRequest) {
 
     let mediaUrl = "";
     let mediaType: "image" | "video" | "none" = "none";
-    if (format === "IMAGE" && first.imagePrompt) {
+    if (format === "IMAGE") {
+      if (!first.imagePrompt.trim()) {
+        throw new Error("AI did not provide an image prompt for this post.");
+      }
       const uploaded = await generateAndUploadImage(
-        ai,
         first.imagePrompt,
         user.userId,
         brandKit

@@ -44,43 +44,33 @@ export async function generateCloudflareImageBuffer(
   }
 
   const enhancedPrompt = `Ultra-realistic, studio-lit, sharp focus, modern commercial agency graphic, clean composition, no watermarks. ${imagePrompt}`;
-  const fluxModels = [
-    { model: "@cf/black-forest-labs/flux-2-dev", steps: "20", guidance: "4.5" },
-    {
-      model: "@cf/black-forest-labs/flux-2-klein-9b",
-      steps: "10",
-      guidance: "4.0",
-    },
-  ];
+  const accountUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run`;
 
-  for (const { model, steps, guidance } of fluxModels) {
-    try {
-      const formData = new FormData();
-      formData.append("prompt", enhancedPrompt);
-      formData.append("width", "1024");
-      formData.append("height", "1024");
-      formData.append("steps", steps);
-      formData.append("guidance", guidance);
+  const fluxModel = "@cf/black-forest-labs/flux-2-klein-9b";
+  try {
+    const formData = new FormData();
+    formData.append("prompt", enhancedPrompt);
+    formData.append("width", "1024");
+    formData.append("height", "1024");
+    formData.append("steps", "8");
+    formData.append("guidance", "4.0");
 
-      const res = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiToken}`,
-          },
-          body: formData,
-        }
+    const res = await fetch(`${accountUrl}/${fluxModel}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+      },
+      body: formData,
+    });
+
+    if (!res.ok) {
+      const errorBody = await res.text();
+      console.error(
+        `Cloudflare ${fluxModel} failed (${res.status}):`,
+        errorBody
       );
-
-      if (!res.ok) {
-        console.error(
-          `Cloudflare ${model} failed (${res.status}):`,
-          await res.text()
-        );
-        continue;
-      }
-
+      if (res.status === 429) return null;
+    } else {
       const contentType = res.headers.get("content-type") || "";
       if (contentType.includes("application/json")) {
         const json = await res.json();
@@ -89,58 +79,41 @@ export async function generateCloudflareImageBuffer(
           return Buffer.from(b64, "base64");
         }
       } else {
-        const arrayBuf = await res.arrayBuffer();
-        if (arrayBuf.byteLength > 0) {
-          return Buffer.from(arrayBuf);
-        }
+        const image = Buffer.from(await res.arrayBuffer());
+        if (image.length > 0) return image;
       }
-    } catch (error) {
-      console.error(
-        `Cloudflare ${model} request failed:`,
-        error instanceof Error ? error.message : String(error)
-      );
     }
+  } catch (error) {
+    console.error(
+      `Cloudflare ${fluxModel} request failed:`,
+      error instanceof Error ? error.message : String(error)
+    );
   }
 
-  const jsonModels = [
-    {
-      model: "@cf/leonardo/lucid-origin",
-      payload: {
+  const jsonModel = "@cf/leonardo/lucid-origin";
+  try {
+    const res = await fetch(`${accountUrl}/${jsonModel}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
         prompt: enhancedPrompt,
         width: 1024,
         height: 1024,
-        num_steps: 24,
-        guidance: 5,
-      },
-    },
-    {
-      model: "@cf/black-forest-labs/flux-1-schnell",
-      payload: { prompt: enhancedPrompt, steps: 6 },
-    },
-  ];
+        num_steps: 18,
+      }),
+    });
 
-  for (const { model, payload } of jsonModels) {
-    try {
-      const res = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiToken}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(payload),
-        }
+    if (!res.ok) {
+      const errorBody = await res.text();
+      console.error(
+        `Cloudflare ${jsonModel} failed (${res.status}):`,
+        errorBody
       );
-
-      if (!res.ok) {
-        console.error(
-          `Cloudflare ${model} failed (${res.status}):`,
-          await res.text()
-        );
-        continue;
-      }
-
+      if (res.status === 429) return null;
+    } else {
       const contentType = res.headers.get("content-type") || "";
       if (contentType.includes("application/json")) {
         const json = await res.json();
@@ -149,55 +122,89 @@ export async function generateCloudflareImageBuffer(
           return Buffer.from(b64, "base64");
         }
       } else {
-        const arrayBuf = await res.arrayBuffer();
-        if (arrayBuf.byteLength > 0) {
-          return Buffer.from(arrayBuf);
-        }
+        const image = Buffer.from(await res.arrayBuffer());
+        if (image.length > 0) return image;
       }
-    } catch (error) {
-      console.error(
-        `Cloudflare ${model} request failed:`,
-        error instanceof Error ? error.message : String(error)
-      );
     }
+  } catch (error) {
+    console.error(
+      `Cloudflare ${jsonModel} request failed:`,
+      error instanceof Error ? error.message : String(error)
+    );
   }
 
   return null;
 }
 
 export async function generatePostImageBuffer(
-  ai: GoogleGenAI,
   imagePrompt: string
-): Promise<Buffer | null> {
+): Promise<Buffer> {
   const cfBuffer = await generateCloudflareImageBuffer(imagePrompt);
   if (cfBuffer) return cfBuffer;
 
-  const imageModels = [
-    "gemini-3.1-flash-lite-image",
-    "gemini-2.5-flash-image",
-  ];
-  for (const model of imageModels) {
+  const enhancedPrompt = `Ultra-realistic, studio-lit, sharp focus, modern commercial agency graphic, clean composition, no watermarks. ${imagePrompt}`;
+  const hfToken = process.env.HF_TOKEN;
+  if (hfToken) {
     try {
-      const res = await ai.models.generateContent({
-        model,
-        contents: `Create a clean, modern, high-contrast 1:1 social media graphic with no watermarks. Visual direction: ${imagePrompt}`,
-      });
-      const parts = res.candidates?.[0]?.content?.parts || [];
-      for (const part of parts) {
-        if (part.inlineData?.data) {
-          return Buffer.from(part.inlineData.data, "base64");
+      const res = await fetch(
+        "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${hfToken}`,
+            "Content-Type": "application/json",
+            Accept: "image/png",
+          },
+          body: JSON.stringify({
+            inputs: enhancedPrompt,
+            parameters: { width: 1024, height: 1024 },
+          }),
         }
+      );
+
+      if (res.ok && res.headers.get("content-type")?.startsWith("image/")) {
+        const image = Buffer.from(await res.arrayBuffer());
+        if (image.length > 0) return image;
+        console.error("Hugging Face returned an empty image response.");
+      } else {
+        const errorBody = await res.text();
+        console.error(
+          `Hugging Face image generation failed (${res.status}):`,
+          errorBody
+        );
       }
-      console.error(`Gemini image model ${model} returned no image data.`);
     } catch (error) {
       console.error(
-        `Gemini image model ${model} failed:`,
+        "Hugging Face image generation request failed:",
         error instanceof Error ? error.message : String(error)
       );
     }
   }
 
-  return null;
+  const pollinationsUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(enhancedPrompt)}?width=1024&height=1024&model=flux&nologo=true&seed=${Date.now()}`;
+  try {
+    const res = await fetch(pollinationsUrl);
+    if (res.ok && res.headers.get("content-type")?.startsWith("image/")) {
+      const image = Buffer.from(await res.arrayBuffer());
+      if (image.length > 0) return image;
+      console.error("Pollinations returned an empty image response.");
+    } else {
+      const errorBody = await res.text();
+      console.error(
+        `Pollinations image generation failed (${res.status}):`,
+        errorBody
+      );
+    }
+  } catch (error) {
+    console.error(
+      "Pollinations image generation request failed:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+
+  throw new Error(
+    "Image generation failed with Cloudflare, Hugging Face, and Pollinations."
+  );
 }
 
 const TRENDY_HASHTAGS_2026 = [
@@ -338,7 +345,6 @@ export async function generateAIPosts(params: {
   format: PostFormat;
   platforms: SocialPlatform[];
 }): Promise<{
-  ai: GoogleGenAI;
   items: GeneratedPostItem[];
   brandKit: BrandKitFields;
 }> {
@@ -537,11 +543,10 @@ Return a JSON array of exactly ${count} objects.`;
     },
   }));
 
-  return { ai, items, brandKit };
+  return { items, brandKit };
 }
 
 export async function generateAndUploadImage(
-  ai: GoogleGenAI | null,
   imagePrompt: string,
   userId: string,
   brandKit: Pick<
@@ -551,29 +556,14 @@ export async function generateAndUploadImage(
 ): Promise<{ mediaUrl: string; mediaType: "image" | "none" }> {
   if (!isCloudinaryConfigured()) {
     console.warn("Cloudinary env vars missing — skipping image upload");
-    return { mediaUrl: "", mediaType: "none" };
+    throw new Error("Cloudinary is not configured; generated image cannot be uploaded.");
   }
 
   if (!imagePrompt) {
-    return { mediaUrl: "", mediaType: "none" };
+    throw new Error("An image prompt is required to generate a post image.");
   }
 
-  const client =
-    ai ||
-    (process.env.GEMINI_API_KEY
-      ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
-      : null);
-
-  let imgBuf: Buffer | null = null;
-  if (client) {
-    imgBuf = await generatePostImageBuffer(client, imagePrompt);
-  } else {
-    imgBuf = await generateCloudflareImageBuffer(imagePrompt);
-  }
-
-  if (!imgBuf) {
-    return { mediaUrl: "", mediaType: "none" };
-  }
+  let imgBuf = await generatePostImageBuffer(imagePrompt);
 
   const savedBrandKit = brandKit ?? (await loadBrandKitForUser(userId));
   imgBuf = await applyBrandLogoOverlay(imgBuf, {
@@ -589,7 +579,7 @@ export async function generateAndUploadImage(
     });
     return { mediaUrl: uploaded.secureUrl, mediaType: "image" };
   } catch (err) {
-    console.warn("Cloudinary image upload skipped:", err);
-    return { mediaUrl: "", mediaType: "none" };
+    console.error("Cloudinary image upload failed:", err);
+    throw err;
   }
 }

@@ -36,29 +36,39 @@ export async function generateCloudflareImageBuffer(
     return null;
   }
 
-  const cfModels = [
-    "@cf/black-forest-labs/flux-1-schnell",
-    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+  const prompt = `Ultra-realistic, studio-lit, sharp focus, 8k commercial photography aesthetic, clean composition, no text, no watermarks. ${imagePrompt}`;
+  const fluxModels = [
+    { model: "@cf/black-forest-labs/flux-2-dev", steps: "25", guidance: "4.5" },
+    {
+      model: "@cf/black-forest-labs/flux-2-klein-9b",
+      steps: "12",
+      guidance: "4.0",
+    },
   ];
 
-  for (const model of cfModels) {
+  for (const { model, steps, guidance } of fluxModels) {
     try {
+      const formData = new FormData();
+      formData.append("prompt", prompt);
+      formData.append("width", "1024");
+      formData.append("height", "1024");
+      formData.append("steps", steps);
+      formData.append("guidance", guidance);
+
       const res = await fetch(
         `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
         {
           method: "POST",
           headers: {
             Authorization: `Bearer ${apiToken}`,
-            "Content-Type": "application/json",
           },
-          body: JSON.stringify({
-            prompt: `Clean, modern, high-contrast social media post graphic, no watermarks. ${imagePrompt}`,
-            ...(model.includes("flux") ? { steps: 4 } : {}),
-          }),
+          body: formData,
         }
       );
 
-      if (!res.ok) continue;
+      if (!res.ok) {
+        continue;
+      }
 
       const contentType = res.headers.get("content-type") || "";
       if (contentType.includes("application/json")) {
@@ -74,7 +84,60 @@ export async function generateCloudflareImageBuffer(
         }
       }
     } catch {
-      // Try next Cloudflare model
+      // Try the next Cloudflare model.
+    }
+  }
+
+  const jsonModels = [
+    {
+      model: "@cf/leonardo/lucid-origin",
+      payload: {
+        prompt,
+        width: 1024,
+        height: 1024,
+        num_steps: 24,
+        guidance: 5,
+      },
+    },
+    {
+      model: "@cf/stabilityai/stable-diffusion-xl-base-1.0",
+      payload: { prompt, width: 1024, height: 1024, num_steps: 20 },
+    },
+  ];
+
+  for (const { model, payload } of jsonModels) {
+    try {
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${model}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      if (!res.ok) {
+        continue;
+      }
+
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        const json = await res.json();
+        const b64 = json?.result?.image;
+        if (typeof b64 === "string" && b64.length > 0) {
+          return Buffer.from(b64, "base64");
+        }
+      } else {
+        const arrayBuf = await res.arrayBuffer();
+        if (arrayBuf.byteLength > 0) {
+          return Buffer.from(arrayBuf);
+        }
+      }
+    } catch {
+      // Try the next Cloudflare model.
     }
   }
 
@@ -88,7 +151,7 @@ export async function generatePostImageBuffer(
   const cfBuffer = await generateCloudflareImageBuffer(imagePrompt);
   if (cfBuffer) return cfBuffer;
 
-  const imageModels = ["nano-banana-2", "gemini-2.5-flash-image"];
+  const imageModels = ["gemini-2.5-flash-image"];
   for (const model of imageModels) {
     try {
       const res = await ai.models.generateContent({
@@ -247,12 +310,7 @@ Return a JSON array of exactly ${count} objects.`;
   }
 
   let rawText = "";
-  const textModels = [
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.8-flash",
-  ];
+  const textModels = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
   for (const model of textModels) {
     for (let attempt = 0; attempt < 2; attempt++) {
